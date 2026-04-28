@@ -4,12 +4,16 @@ A searchable, sortable business development database for CDFIs across the countr
 
 ## Features
 
-- **Search & Filter** — by name, city, focus area, state, size, or contacted status
-- **CDFI Profiles** — AUM, mission, focus areas, and loan portfolio operations at a glance
+- **812 CDFIs out of the box** — every entry has uniform fields: AUM, size, CDFI type, focus areas, leadership contacts (CEO / President / ED / CFO), website, phone. Sourced from your March 2026 prospect file.
+- **Import from Excel** — refresh the entire dataset by uploading a new master XLSX (use the included `CDFI_Master_List.xlsx` as the schema reference). Status tracking and notes carry over by name match.
+- **Search & Filter** — by name, city, focus area, state, size, or status
+- **Four-stage status tracking** — Not contacted, Contacted, Responded, Follow-up needed (auto-flags any contact >14 days with no response), Closed / not interested
+- **CDFI Profiles** — AUM, mission, focus areas, CDFI type, and loan portfolio operations at a glance
 - **Leadership Contacts** — click any contact to generate a personalized AI introduction email
-- **Outreach Tracking** — mark CDFIs as contacted with notes; status persists in your browser
+- **AI Email Drafting** — warm, human-sounding intro emails (opens "Hi, FirstName!", signs off "Looking forward to connecting! Best,") tuned to each CDFI's focus and portfolio
+- **Research Contacts with AI** — for any roster entry without contacts on file, click "Research with AI" and Claude will suggest the most likely CEO / Executive Director / CFO with confidence ratings
+- **Bulk Import** — paste a CSV of CDFIs (Name, City, State, Type, Focus) to add them in one shot
 - **Add/Edit CDFIs** — add new organizations or update existing records directly in the app
-- **AI Email Drafting** — powered by Claude; each email is tailored to the specific CDFI's focus and portfolio
 
 ---
 

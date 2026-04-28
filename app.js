@@ -1,7 +1,9 @@
 // app.js — AmeriNat CDFI Intelligence CRM
 
 // ── State ──────────────────────────────────────────────────
-let CDFIS = [...CDFI_DATA];
+// If a master dataset was imported via Excel, prefer it over the bundled data.js
+const importedMaster = JSON.parse(localStorage.getItem('amerinet_master_cdfis') || 'null');
+let CDFIS = importedMaster && importedMaster.length ? [...importedMaster] : [...CDFI_DATA];
 let customCDFIs = JSON.parse(localStorage.getItem('amerinet_custom_cdfis') || '[]');
 
 // New status state — keyed by id: { status: 'contacted'|'responded'|'closed', contactedDate, respondedDate, closedDate, note }
@@ -903,13 +905,154 @@ function runBulkImport() {
   renderList();
 }
 
+// ── Excel Import (full master file) ────────────────────────
+let pendingExcelImport = null;
+
+function openExcelImport() {
+  document.getElementById('excel-file-input').click();
+}
+
+function handleExcelOverlayClick(e) {
+  if (e.target === document.getElementById('excel-import-overlay')) closeExcelImport();
+}
+
+function closeExcelImport() {
+  document.getElementById('excel-import-overlay').style.display = 'none';
+  pendingExcelImport = null;
+  document.getElementById('excel-file-input').value = '';
+}
+
+function handleExcelFile(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  if (typeof XLSX === 'undefined') {
+    alert('Excel library failed to load. Check your internet connection and refresh.');
+    return;
+  }
+
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    try {
+      const wb = XLSX.read(e.target.result, { type: 'array' });
+      const sheetName = wb.SheetNames.find(n => /master/i.test(n)) || wb.SheetNames[0];
+      const sheet = wb.Sheets[sheetName];
+      const rows = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+
+      // Map rows to CDFI schema
+      const parsed = rows.map((r, i) => {
+        const contacts = [];
+        for (let n = 1; n <= 3; n++) {
+          const name = (r[`Contact ${n} Name`] || '').toString().trim();
+          if (!name) continue;
+          contacts.push({
+            name,
+            title: (r[`Contact ${n} Title`] || '').toString().trim(),
+            email: (r[`Contact ${n} Email`] || '').toString().trim(),
+            phone: (r[`Contact ${n} Phone`] || '').toString().trim()
+          });
+        }
+        const focusRaw = (r['Focus Areas'] || '').toString();
+        const focus = focusRaw.split(/[,;|]/).map(s => s.trim()).filter(Boolean);
+        const aumRaw = r['AUM ($)'] || r['AUM'] || 0;
+        const aum = typeof aumRaw === 'number' ? aumRaw : parseInt(String(aumRaw).replace(/[^0-9]/g, ''), 10) || 0;
+        let website = (r['Website'] || '').toString().trim();
+        website = website.replace(/^https?:\/\//, '').replace(/\/+$/, '');
+        return {
+          id: i + 1,
+          name: (r['Name'] || '').toString().trim(),
+          city: (r['City'] || '').toString().trim(),
+          state: (r['State'] || '').toString().trim().toUpperCase(),
+          aum,
+          focus,
+          mission: (r['Mission'] || '').toString().trim(),
+          lending: String(r['Originating Loans'] || 'Yes').toLowerCase().startsWith('y'),
+          servicing: String(r['Loan Servicing'] || 'No').toLowerCase().startsWith('y'),
+          inHouse: String(r['In-House Operations'] || 'No').toLowerCase().startsWith('y'),
+          website,
+          type: (r['CDFI Type'] || '').toString().trim(),
+          contacts
+        };
+      }).filter(r => r.name);
+
+      const withContacts = parsed.filter(r => r.contacts.length > 0).length;
+      const withAum = parsed.filter(r => r.aum > 0).length;
+
+      pendingExcelImport = parsed;
+
+      document.getElementById('excel-import-body').innerHTML = `
+        <div style="font-size:13px;line-height:1.7;color:var(--text)">
+          <div style="margin-bottom:14px;padding:12px 14px;background:var(--navy-bg);border-radius:8px">
+            <div style="font-weight:600;color:var(--navy);margin-bottom:6px">📄 ${file.name}</div>
+            <div style="color:var(--text-muted);font-size:12px">Sheet: <strong>${sheetName}</strong></div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;margin-bottom:14px">
+            <div><strong style="color:var(--navy);font-size:18px">${parsed.length}</strong><br><span style="font-size:11px;color:var(--text-muted)">CDFIs in file</span></div>
+            <div><strong style="color:var(--green-text);font-size:18px">${withContacts}</strong><br><span style="font-size:11px;color:var(--text-muted)">With at least one contact</span></div>
+            <div><strong style="color:var(--green-text);font-size:18px">${withAum}</strong><br><span style="font-size:11px;color:var(--text-muted)">With AUM data</span></div>
+            <div><strong style="color:var(--gold-deep);font-size:18px">${parsed.length - withContacts}</strong><br><span style="font-size:11px;color:var(--text-muted)">Missing contacts</span></div>
+          </div>
+          <div style="padding:10px 12px;background:var(--gold-bg);border:1px solid var(--amber-border);border-radius:8px;font-size:12px;color:var(--amber-text)">
+            <strong>Heads up:</strong> Importing will replace your current dataset of ${CDFIS.length} CDFIs.
+            Your status tracking (contacted/responded/etc.) and notes will be preserved when names match.
+          </div>
+        </div>
+      `;
+      document.getElementById('excel-confirm-btn').disabled = false;
+      document.getElementById('excel-confirm-btn').textContent = `Import ${parsed.length} CDFIs`;
+      document.getElementById('excel-import-overlay').style.display = 'flex';
+    } catch (err) {
+      alert('Failed to parse Excel file: ' + err.message);
+    }
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+function confirmExcelImport() {
+  if (!pendingExcelImport) return;
+
+  // Preserve status tracking by name match
+  const oldStatusByName = {};
+  CDFIS.forEach(c => {
+    if (cdfiStatus[c.id]) oldStatusByName[c.name.toLowerCase().trim()] = cdfiStatus[c.id];
+  });
+
+  // Replace dataset
+  CDFIS = pendingExcelImport.map(c => ({ ...c }));
+  customCDFIs = []; // master replaces all, including custom adds
+
+  // Re-key status by new IDs
+  const newStatus = {};
+  CDFIS.forEach(c => {
+    const old = oldStatusByName[c.name.toLowerCase().trim()];
+    if (old) newStatus[c.id] = old;
+  });
+  cdfiStatus = newStatus;
+
+  localStorage.setItem('amerinet_master_cdfis', JSON.stringify(CDFIS));
+  localStorage.setItem('amerinet_custom_cdfis', JSON.stringify(customCDFIs));
+  localStorage.setItem('amerinet_cdfi_status', JSON.stringify(cdfiStatus));
+
+  closeExcelImport();
+  selectedId = null;
+  refreshStateFilter();
+  renderList();
+  renderHeaderStats();
+  document.getElementById('detail-panel').innerHTML = '<div class="detail-empty"><div class="empty-icon-large">✓</div><div class="empty-title">Imported ' + CDFIS.length + ' CDFIs</div><div class="empty-sub">Your master dataset is now live. Status tracking has been preserved where names matched.</div></div>';
+}
+
 // ── Toolbar buttons ─────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', () => {
   const toolbar = document.querySelector('.toolbar');
 
+  const xlsxBtn = document.createElement('button');
+  xlsxBtn.className = 'add-btn';
+  xlsxBtn.textContent = '📊 Import Excel';
+  xlsxBtn.onclick = openExcelImport;
+  toolbar.appendChild(xlsxBtn);
+
   const importBtn = document.createElement('button');
   importBtn.className = 'add-btn';
-  importBtn.textContent = '⤓ Import';
+  importBtn.textContent = '⤓ Import CSV';
   importBtn.onclick = openBulkImport;
   toolbar.appendChild(importBtn);
 

@@ -108,6 +108,26 @@
   </div>
 </div>
 
+<!-- Hidden Excel file input -->
+<input type="file" id="excel-file-input" accept=".xlsx,.xls" style="display:none" onchange="handleExcelFile(event)" />
+
+<!-- Excel Import Confirm Modal -->
+<div id="excel-import-overlay" class="modal-overlay" style="display:none;" onclick="handleExcelOverlayClick(event)">
+  <div class="modal">
+    <div class="modal-header">
+      <div class="modal-title">Import from Excel</div>
+      <button class="modal-close" onclick="closeExcelImport()">×</button>
+    </div>
+    <div class="modal-body" id="excel-import-body">
+      <p style="font-size:13px;color:var(--text-muted);line-height:1.6">Loading...</p>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary" onclick="closeExcelImport()">Cancel</button>
+      <button class="btn-primary" id="excel-confirm-btn" onclick="confirmExcelImport()" disabled>Import</button>
+    </div>
+  </div>
+</div>
+
 <!-- Bulk Import Modal -->
 <div id="bulk-import-overlay" class="modal-overlay" style="display:none;" onclick="handleBulkOverlayClick(event)">
   <div class="modal">
@@ -134,6 +154,8 @@
   </div>
 </div>
 
+<!-- SheetJS for in-browser XLSX parsing -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="data.js"></script>
 <script src="app.js"></script>
 </body>
