@@ -2,11 +2,26 @@
 
 // ── State ──────────────────────────────────────────────────
 let CDFIS = [...CDFI_DATA];
-let contactedCDFIs = JSON.parse(localStorage.getItem('amerinet_contacted') || '{}');
 let customCDFIs = JSON.parse(localStorage.getItem('amerinet_custom_cdfis') || '[]');
+
+// New status state — keyed by id: { status: 'contacted'|'responded'|'closed', contactedDate, respondedDate, closedDate, note }
+let cdfiStatus = JSON.parse(localStorage.getItem('amerinet_cdfi_status') || '{}');
+
+// Migrate legacy contacted-only state, if present
+const legacyContacted = JSON.parse(localStorage.getItem('amerinet_contacted') || '{}');
+if (Object.keys(legacyContacted).length && !Object.keys(cdfiStatus).length) {
+  for (const id in legacyContacted) {
+    cdfiStatus[id] = {
+      status: 'contacted',
+      contactedDate: legacyContacted[id].date,
+      note: legacyContacted[id].note || ''
+    };
+  }
+  localStorage.setItem('amerinet_cdfi_status', JSON.stringify(cdfiStatus));
+}
+
 let selectedId = null;
-let showContacted = false;
-let showNotContacted = true;
+let statusFilter = 'not_contacted'; // 'all' | 'not_contacted' | 'contacted' | 'responded' | 'follow_up' | 'closed'
 let currentEmailData = null;
 let newContactsList = [];
 
@@ -15,8 +30,34 @@ if (customCDFIs.length) {
   CDFIS = [...CDFIS, ...customCDFIs];
 }
 
+// Promote roster entries into the dataset as lightweight records (IDs 10000+)
+if (typeof CDFI_ROSTER !== 'undefined' && Array.isArray(CDFI_ROSTER)) {
+  const existingNames = new Set(CDFIS.map(c => c.name.toLowerCase().trim()));
+  let nextId = 10000;
+  CDFI_ROSTER.forEach(([name, city, state, typeCode, focus]) => {
+    if (existingNames.has(name.toLowerCase().trim())) return;
+    CDFIS.push({
+      id: nextId++,
+      name,
+      city,
+      state,
+      aum: 0,
+      focus: focus || [],
+      mission: '',
+      lending: true,
+      servicing: false,
+      inHouse: false,
+      website: '',
+      type: ROSTER_TYPE_MAP[typeCode] || typeCode,
+      contacts: [],
+      isRoster: true
+    });
+  });
+}
+
 // ── Utilities ──────────────────────────────────────────────
 function formatAUM(n) {
+  if (!n) return '—';
   if (n >= 1e9) return '$' + (n / 1e9).toFixed(1) + 'B';
   if (n >= 1e6) return '$' + Math.round(n / 1e6) + 'M';
   if (n >= 1e3) return '$' + Math.round(n / 1e3) + 'K';
@@ -30,6 +71,7 @@ function getSize(aum) {
 }
 
 function getSizeLabel(aum) {
+  if (!aum) return '—';
   if (aum >= 100000000) return 'Large';
   if (aum >= 10000000) return 'Medium';
   return 'Small';
@@ -69,6 +111,34 @@ function getAvatarColor(name) {
   return AVATAR_COLORS[Math.abs(h) % AVATAR_COLORS.length];
 }
 
+function fmtDate(d) {
+  return new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function daysSince(dateStr) {
+  if (!dateStr) return 0;
+  const d = new Date(dateStr);
+  if (isNaN(d.getTime())) return 0;
+  return Math.floor((Date.now() - d.getTime()) / (1000 * 60 * 60 * 24));
+}
+
+function effectiveStatus(id) {
+  const s = cdfiStatus[id];
+  if (!s) return 'none';
+  if (s.status === 'contacted' && !s.respondedDate && daysSince(s.contactedDate) > 14) return 'follow_up';
+  return s.status;
+}
+
+function statusLabel(s) {
+  return ({
+    none: 'Not contacted',
+    contacted: 'Contacted',
+    responded: 'Responded',
+    follow_up: 'Follow-up needed',
+    closed: 'Closed'
+  })[s] || s;
+}
+
 // ── Filters ────────────────────────────────────────────────
 function initStateFilter() {
   const states = [...new Set(CDFIS.map(c => c.state))].sort();
@@ -86,11 +156,14 @@ function getFiltered() {
   const size = document.getElementById('size-filter').value;
   const focus = document.getElementById('focus-filter').value;
   return CDFIS.filter(c => {
-    const contacted = !!contactedCDFIs[c.id];
-    if (!showContacted && contacted) return false;
-    if (!showNotContacted && !contacted) return false;
+    const es = effectiveStatus(c.id);
+    if (statusFilter === 'not_contacted' && es !== 'none') return false;
+    if (statusFilter === 'contacted' && es !== 'contacted') return false;
+    if (statusFilter === 'responded' && es !== 'responded') return false;
+    if (statusFilter === 'follow_up' && es !== 'follow_up') return false;
+    if (statusFilter === 'closed' && es !== 'closed') return false;
     if (state && c.state !== state) return false;
-    if (size && getSize(c.aum) !== size) return false;
+    if (size && c.aum && getSize(c.aum) !== size) return false;
     if (focus && !c.focus.includes(focus)) return false;
     if (search) {
       const haystack = [c.name, c.city, c.state, c.mission, ...c.focus].join(' ').toLowerCase();
@@ -100,15 +173,11 @@ function getFiltered() {
   });
 }
 
-function toggleContactedFilter() {
-  showContacted = !showContacted;
-  document.getElementById('contacted-filter').classList.toggle('active', showContacted);
-  renderList();
-}
-
-function toggleNotContactedFilter() {
-  showNotContacted = !showNotContacted;
-  document.getElementById('not-contacted-filter').classList.toggle('active', showNotContacted);
+function setStatusFilter(name) {
+  statusFilter = name;
+  document.querySelectorAll('.filter-btn[data-filter]').forEach(b => {
+    b.classList.toggle('active', b.dataset.filter === name);
+  });
   renderList();
 }
 
@@ -120,27 +189,37 @@ function renderList() {
 
   if (!filtered.length) {
     panel.innerHTML = '<div class="empty-state">No CDFIs match your current filters.<br>Try adjusting your search or filters.</div>';
+    renderHeaderStats();
     return;
   }
 
   panel.innerHTML = filtered.map(c => {
-    const contacted = contactedCDFIs[c.id];
+    const es = effectiveStatus(c.id);
+    const s = cdfiStatus[c.id];
+    let badgeMarkup;
+    if (es === 'contacted') badgeMarkup = `<span class="badge badge-contacted">✓ Contacted ${s.contactedDate || ''}</span>`;
+    else if (es === 'responded') badgeMarkup = `<span class="badge badge-responded">↩ Responded ${s.respondedDate || ''}</span>`;
+    else if (es === 'follow_up') badgeMarkup = `<span class="badge badge-followup">⚠ Follow-up needed</span>`;
+    else if (es === 'closed') badgeMarkup = `<span class="badge badge-closed">— Closed</span>`;
+    else badgeMarkup = `<span class="badge badge-not-contacted">Not contacted</span>`;
+
+    const aumStr = c.aum ? formatAUM(c.aum) : (c.type || '');
+    const sizeStr = c.aum ? getSizeLabel(c.aum) : (c.isRoster ? 'Roster' : '');
+
     return `<div class="cdfi-card${selectedId === c.id ? ' selected' : ''}" onclick="selectCDFI(${c.id})">
       <div class="cdfi-card-header">
         <div style="min-width:0">
           <div class="cdfi-name">${c.name}</div>
-          <div class="cdfi-location">${c.city}, ${c.state}</div>
+          <div class="cdfi-location">${c.city}, ${c.state}${c.type && !c.aum ? ' · ' + c.type : ''}</div>
         </div>
         <div class="card-right">
-          <div class="card-aum">${formatAUM(c.aum)}</div>
-          <div class="card-size">${getSizeLabel(c.aum)}</div>
+          <div class="card-aum">${aumStr}</div>
+          <div class="card-size">${sizeStr}</div>
         </div>
       </div>
       <div class="card-badges">
         ${c.focus.slice(0, 3).map(f => `<span class="badge badge-focus">${f}</span>`).join('')}
-        ${contacted
-          ? `<span class="badge badge-contacted">✓ Contacted ${contacted.date}</span>`
-          : `<span class="badge badge-not-contacted">Not contacted</span>`}
+        ${badgeMarkup}
       </div>
     </div>`;
   }).join('');
@@ -149,11 +228,19 @@ function renderList() {
 }
 
 function renderHeaderStats() {
-  const contactedCount = Object.keys(contactedCDFIs).length;
+  let contacted = 0, responded = 0, follow = 0, closed = 0;
+  CDFIS.forEach(c => {
+    const es = effectiveStatus(c.id);
+    if (es === 'contacted') contacted++;
+    else if (es === 'responded') responded++;
+    else if (es === 'follow_up') follow++;
+    else if (es === 'closed') closed++;
+  });
   document.getElementById('header-stats').innerHTML = `
     <div class="hstat"><div class="hstat-num">${CDFIS.length}</div><div class="hstat-label">Total CDFIs</div></div>
-    <div class="hstat"><div class="hstat-num">${contactedCount}</div><div class="hstat-label">Contacted</div></div>
-    <div class="hstat"><div class="hstat-num">${CDFIS.length - contactedCount}</div><div class="hstat-label">Remaining</div></div>
+    <div class="hstat"><div class="hstat-num">${contacted}</div><div class="hstat-label">Contacted</div></div>
+    <div class="hstat"><div class="hstat-num">${responded}</div><div class="hstat-label">Responded</div></div>
+    <div class="hstat hstat-warn"><div class="hstat-num">${follow}</div><div class="hstat-label">Follow-up</div></div>
   `;
 }
 
@@ -167,8 +254,30 @@ function selectCDFI(id) {
 function renderDetail() {
   const c = CDFIS.find(x => x.id === selectedId);
   if (!c) return;
-  const contacted = contactedCDFIs[c.id];
+  const es = effectiveStatus(c.id);
+  const s = cdfiStatus[c.id] || {};
   const panel = document.getElementById('detail-panel');
+
+  let statusBanner = '';
+  if (es === 'contacted') {
+    statusBanner = `<span class="status-pill status-pill-contacted">✓ Contacted ${s.contactedDate}${s.note ? ' — ' + s.note : ''}</span>`;
+  } else if (es === 'responded') {
+    statusBanner = `<span class="status-pill status-pill-responded">↩ Responded ${s.respondedDate}${s.note ? ' — ' + s.note : ''}</span>`;
+  } else if (es === 'follow_up') {
+    statusBanner = `<span class="status-pill status-pill-followup">⚠ Follow-up needed (last contact ${s.contactedDate}, ${daysSince(s.contactedDate)} days ago)</span>`;
+  } else if (es === 'closed') {
+    statusBanner = `<span class="status-pill status-pill-closed">— Closed${s.closedDate ? ' on ' + s.closedDate : ''}${s.note ? ' — ' + s.note : ''}</span>`;
+  }
+
+  const websiteHtml = c.website
+    ? `<a href="https://${c.website}" target="_blank" rel="noopener">${c.website}</a>`
+    : `<span style="color:var(--text-subtle)">No website on file</span>`;
+
+  const rosterNotice = c.isRoster
+    ? `<div class="roster-notice">
+         This is a roster entry from the CDFI Fund certified list. Profile details and leadership contacts haven't been filled in yet.
+         <button class="btn-research" onclick="researchContacts(${c.id})">🔎 Research with AI</button>
+       </div>` : '';
 
   panel.innerHTML = `
     <div class="detail-header">
@@ -177,42 +286,51 @@ function renderDetail() {
           <div class="detail-name">${c.name}</div>
           <div class="detail-meta">
             <span>${c.city}, ${c.state}</span>
+            ${c.type ? '<span>·</span><span>' + c.type + '</span>' : ''}
             <span>·</span>
-            <a href="https://${c.website}" target="_blank" rel="noopener">${c.website}</a>
+            ${websiteHtml}
           </div>
         </div>
         <div class="header-actions">
           <button class="contact-status-btn btn-edit" onclick="openEditModal(${c.id})">Edit</button>
-          <button class="contact-status-btn ${contacted ? 'btn-already-contacted' : 'btn-mark-contacted'}" onclick="toggleContacted(${c.id})">
-            ${contacted ? '✓ Contacted' : 'Mark Contacted'}
-          </button>
+          <div class="status-menu-wrap">
+            <button class="contact-status-btn btn-status-menu" onclick="toggleStatusMenu(event)">Status ▾</button>
+            <div class="status-menu" onclick="event.stopPropagation()">
+              <button onclick="setStatus(${c.id}, 'contacted')">✓ Mark Contacted</button>
+              <button onclick="setStatus(${c.id}, 'responded')">↩ Mark Responded</button>
+              <button onclick="setStatus(${c.id}, 'closed')">— Mark Closed / Not interested</button>
+              ${es !== 'none' ? `<button class="status-menu-clear" onclick="clearStatus(${c.id})">Clear status</button>` : ''}
+            </div>
+          </div>
         </div>
       </div>
-      ${contacted
-        ? `<div style="margin-top:8px"><span class="contacted-log">Last contact: ${contacted.date}${contacted.note ? ' — ' + contacted.note : ''}</span></div>`
-        : `<div class="note-row">
+      ${statusBanner ? `<div style="margin-top:8px">${statusBanner}</div>` : ''}
+      ${es === 'none' ? `<div class="note-row">
             <input class="note-input" id="contact-note" placeholder="Add a note (optional)..." />
-            <button class="btn-save-note" onclick="markContactedWithNote(${c.id})">Save & Mark Contacted</button>
-          </div>`}
+            <button class="btn-save-note" onclick="setStatus(${c.id}, 'contacted', true)">Save & Mark Contacted</button>
+          </div>` : ''}
     </div>
 
     <div class="detail-body">
-      <div class="section">
+      ${rosterNotice}
+
+      ${c.mission ? `<div class="section">
         <div class="section-title">Mission</div>
         <div class="mission-text">${c.mission}</div>
-      </div>
+      </div>` : ''}
 
       <div class="section">
         <div class="section-title">Financial Overview</div>
         <div class="info-grid">
           <div class="info-card"><div class="info-label">Assets Under Management</div><div class="info-value large">${formatAUM(c.aum)}</div></div>
           <div class="info-card"><div class="info-label">Organization Size</div><div class="info-value large">${getSizeLabel(c.aum)}</div></div>
+          ${c.type ? `<div class="info-card"><div class="info-label">CDFI Type</div><div class="info-value">${c.type}</div></div>` : ''}
         </div>
       </div>
 
       <div class="section">
         <div class="section-title">Focus Areas</div>
-        <div class="focus-tags">${c.focus.map(f => `<span class="${getTagClass(f)}">${f}</span>`).join('')}</div>
+        <div class="focus-tags">${c.focus.length ? c.focus.map(f => `<span class="${getTagClass(f)}">${f}</span>`).join('') : '<span style="color:var(--text-subtle);font-size:13px">None on file</span>'}</div>
       </div>
 
       <div class="section">
@@ -235,7 +353,7 @@ function renderDetail() {
 
       <div class="section">
         <div class="section-title">Leadership & Contacts</div>
-        ${c.contacts.map((p, i) => {
+        ${c.contacts.length ? c.contacts.map((p, i) => {
           const ac = getAvatarColor(p.name);
           const bg = p.color || ac.bg;
           const tc = p.textColor || ac.text;
@@ -250,32 +368,55 @@ function renderDetail() {
             </div>
             <button class="email-btn" onclick="openEmailModal(${c.id}, ${i})">✉ Draft Email</button>
           </div>`;
-        }).join('')}
+        }).join('') : `<div class="empty-contacts">
+            No contacts on file yet.
+            <button class="btn-research btn-research-inline" onclick="researchContacts(${c.id})">🔎 Research with AI</button>
+          </div>`}
       </div>
     </div>
   `;
 }
 
-// ── Contacted Tracking ─────────────────────────────────────
-function toggleContacted(id) {
-  if (contactedCDFIs[id]) {
-    if (!confirm('Remove contacted status from this CDFI?')) return;
-    delete contactedCDFIs[id];
-  } else {
-    contactedCDFIs[id] = { date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }), note: '' };
+function toggleStatusMenu(e) {
+  e.stopPropagation();
+  const menu = e.currentTarget.parentElement.querySelector('.status-menu');
+  document.querySelectorAll('.status-menu.open').forEach(m => { if (m !== menu) m.classList.remove('open'); });
+  menu.classList.toggle('open');
+}
+document.addEventListener('click', () => {
+  document.querySelectorAll('.status-menu.open').forEach(m => m.classList.remove('open'));
+});
+
+// ── Status Tracking ────────────────────────────────────────
+function setStatus(id, newStatus, useNoteInput = false) {
+  const today = fmtDate(new Date());
+  const existing = cdfiStatus[id] || {};
+  const note = useNoteInput
+    ? (document.getElementById('contact-note')?.value?.trim() || existing.note || '')
+    : existing.note || '';
+
+  const next = { ...existing, note };
+  if (newStatus === 'contacted') {
+    next.status = 'contacted';
+    next.contactedDate = today;
+  } else if (newStatus === 'responded') {
+    next.status = 'responded';
+    next.respondedDate = today;
+    if (!next.contactedDate) next.contactedDate = today;
+  } else if (newStatus === 'closed') {
+    next.status = 'closed';
+    next.closedDate = today;
   }
-  localStorage.setItem('amerinet_contacted', JSON.stringify(contactedCDFIs));
+  cdfiStatus[id] = next;
+  localStorage.setItem('amerinet_cdfi_status', JSON.stringify(cdfiStatus));
   renderList();
   renderDetail();
 }
 
-function markContactedWithNote(id) {
-  const note = document.getElementById('contact-note')?.value?.trim() || '';
-  contactedCDFIs[id] = {
-    date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
-    note
-  };
-  localStorage.setItem('amerinet_contacted', JSON.stringify(contactedCDFIs));
+function clearStatus(id) {
+  if (!confirm('Clear status for this CDFI?')) return;
+  delete cdfiStatus[id];
+  localStorage.setItem('amerinet_cdfi_status', JSON.stringify(cdfiStatus));
   renderList();
   renderDetail();
 }
@@ -286,38 +427,50 @@ async function openEmailModal(cdfiId, contactIdx) {
   const contact = c.contacts[contactIdx];
   currentEmailData = { cdfi: c, contact };
 
+  const firstName = contact.name.split(' ')[0];
   document.getElementById('modal-title').textContent = `Draft Email — ${contact.name}`;
   document.getElementById('email-to').value = contact.email ? `${contact.name} <${contact.email}>` : contact.name;
-  document.getElementById('email-subject').value = `Introduction: AmeriNat & ${c.name}`;
+  document.getElementById('email-subject').value = `Quick intro — AmeriNat & ${c.name}`;
   document.getElementById('email-body').value = '';
   document.getElementById('email-loading').style.display = 'flex';
   document.getElementById('modal-overlay').style.display = 'flex';
 
-  await generateEmailBody(c, contact);
+  await generateEmailBody(c, contact, firstName);
 }
 
-async function generateEmailBody(c, contact) {
-  const prompt = `You are a business development professional at AmeriNat, a leading specialized loan servicer and technology provider for CDFI and community lending operations. Write a concise, warm, professional introduction email to ${contact.name}, ${contact.title} at ${c.name}, a CDFI based in ${c.city}, ${c.state}.
+async function generateEmailBody(c, contact, firstName) {
+  const prompt = `You are Charlie at AmeriNat — a national specialty loan servicer that supports CDFIs and community lenders with loan servicing, technology, and back-office operations. AmeriNat's tagline is "Excellence in Loan Servicing." You are writing a warm, personable, human-sounding intro email to a CDFI leader. This is a real first-touch email, not a generic blast.
 
-Key facts about this CDFI:
-- Total assets/portfolio: ${formatAUM(c.aum)} (${getSizeLabel(c.aum)} CDFI)
-- Focus areas: ${c.focus.join(', ')}
-- Currently originating loans: ${c.lending ? 'Yes' : 'No'}
-- Currently servicing loans: ${c.servicing ? 'Yes' : 'No'}
-- In-house operations: ${c.inHouse ? 'Yes — they handle operations internally' : 'No — they likely outsource or need support'}
-- Mission: ${c.mission}
+Recipient:
+- ${contact.name}, ${contact.title} at ${c.name}
+- ${c.city}, ${c.state}
+- First name to use in the greeting: ${firstName}
 
-AmeriNat provides loan servicing, portfolio management technology, and back-office solutions for CDFIs and community lenders, helping them scale their mission without adding operational overhead. We specialize in serving organizations like ${c.name}.
+About the CDFI:
+- Total assets/portfolio: ${c.aum ? formatAUM(c.aum) + ' (' + getSizeLabel(c.aum) + ' CDFI)' : 'unknown'}
+- Focus areas: ${c.focus.join(', ') || 'community lending'}
+- Originating loans: ${c.lending ? 'Yes' : 'No'}
+- Servicing loans in-house: ${c.servicing ? 'Yes' : 'No'}
+- In-house ops: ${c.inHouse ? 'Yes' : 'No / unknown'}
+- Mission (if known): ${c.mission || 'not on file'}
 
-Write a tailored, specific email that:
-1. References their actual focus areas and work
-2. Makes a relevant connection to what AmeriNat can offer given their portfolio situation
-3. Is under 200 words, conversational but professional
-4. Ends with a specific ask for a 20-minute call
-5. Does NOT use bold, markdown, or bullet points
-6. Starts with "Dear ${contact.name},"
-7. Signs off as a business development professional at AmeriNat (leave [Your Name] as placeholder)
-8. Does NOT include a subject line in the body`;
+Write the email body ONLY (no subject line). Required style and structure:
+
+1. Open with: "Hi, ${firstName}!" — exactly that, including the comma and exclamation point.
+2. One sentence that shows you actually know what they do — name a specific focus area or community they serve, in plain language. Sound like you've poked around their site for five minutes, not like a template.
+3. One short paragraph explaining who AmeriNat is in human terms — we help CDFIs scale their mission without scaling the back office. Tie it loosely to something specific about their portfolio (e.g. they originate but don't service in-house → mention freeing up time; large AUM → mention scaling capacity; small/growing → mention building infrastructure without hiring).
+4. One specific, low-friction ask: a 20-minute call in the next couple of weeks. Phrase it casually, not corporate.
+5. Sign off with exactly:
+Looking forward to connecting! Best,
+[Your Name]
+AmeriNat | Excellence in Loan Servicing
+
+Voice rules — these matter:
+- Sound like a real person who is genuinely curious about their work, not a sales bot.
+- Contractions are fine (we're, you're, I'd).
+- No "I hope this email finds you well." No "circle back." No corporate filler.
+- Keep it under 160 words. Short paragraphs. No bullet points. No markdown.
+- Do NOT mention the recipient's title or last name in the greeting — just "Hi, ${firstName}!"`;
 
   try {
     const response = await fetch('https://api.anthropic.com/v1/messages', {
@@ -333,35 +486,32 @@ Write a tailored, specific email that:
     const text = data.content.map(i => i.text || '').join('');
     document.getElementById('email-body').value = text;
   } catch (e) {
-    document.getElementById('email-body').value = generateFallbackEmail(c, contact);
+    document.getElementById('email-body').value = generateFallbackEmail(c, contact, firstName);
   }
   document.getElementById('email-loading').style.display = 'none';
 }
 
-function generateFallbackEmail(c, contact) {
-  return `Dear ${contact.name},
+function generateFallbackEmail(c, contact, firstName) {
+  const focusBits = c.focus.slice(0, 2).join(' and ') || 'community lending';
+  return `Hi, ${firstName}!
 
-I hope this note finds you well. My name is [Your Name], and I'm reaching out from AmeriNat, a specialized loan servicing and technology partner for mission-driven community lenders.
+I've been reading about ${c.name}'s work in ${focusBits} across ${c.city} — really meaningful stuff, especially given how much capital you're moving into communities that traditional banks overlook.
 
-I've been following ${c.name}'s work in ${c.focus.slice(0, 2).join(' and ')} lending across ${c.city} and the broader region, and I wanted to introduce AmeriNat as a potential partner. We work with CDFIs of all sizes to streamline loan servicing operations — helping teams spend less time on back-office work and more time serving borrowers.
+I'm Charlie with AmeriNat. We're a specialty loan servicer that helps CDFIs scale their mission without growing the back office — handling servicing, portfolio tech, and the operational pieces so your team can stay focused on borrowers and impact. Given ${c.name}'s size and focus, I think there could be a useful conversation here.
 
-Given ${c.name}'s portfolio size and focus, I think there could be a meaningful fit worth exploring.
+Would you have 20 minutes in the next couple of weeks for a quick call? Happy to work around your schedule.
 
-Would you be open to a 20-minute call in the coming weeks to share what we do and hear more about your current operations?
-
-Thank you for your time and your important work.
-
-Warm regards,
+Looking forward to connecting! Best,
 [Your Name]
-Business Development | AmeriNat
-[Your Phone] | amerinatloan.com`;
+AmeriNat | Excellence in Loan Servicing`;
 }
 
 async function regenerateEmail() {
   if (!currentEmailData) return;
   document.getElementById('email-body').value = '';
   document.getElementById('email-loading').style.display = 'flex';
-  await generateEmailBody(currentEmailData.cdfi, currentEmailData.contact);
+  const firstName = currentEmailData.contact.name.split(' ')[0];
+  await generateEmailBody(currentEmailData.cdfi, currentEmailData.contact, firstName);
 }
 
 function openMail() {
@@ -378,6 +528,122 @@ function closeModal() {
 
 function handleOverlayClick(e) {
   if (e.target === document.getElementById('modal-overlay')) closeModal();
+}
+
+// ── Research Contacts (AI) ────────────────────────────────
+async function researchContacts(id) {
+  const c = CDFIS.find(x => x.id === id);
+  if (!c) return;
+
+  // Open the email modal-like overlay reused for output
+  const banner = document.querySelector('.detail-header');
+  let statusEl = document.getElementById('research-status');
+  if (!statusEl) {
+    statusEl = document.createElement('div');
+    statusEl.id = 'research-status';
+    statusEl.className = 'research-status';
+    banner.appendChild(statusEl);
+  }
+  statusEl.innerHTML = `<div class="spinner"></div><span>Researching leadership for ${c.name}...</span>`;
+
+  const prompt = `You are helping a business development team at AmeriNat (a CDFI loan servicer) build an outreach list. Identify the most likely senior leadership contacts at the following CDFI. Use only widely-known public information; do NOT fabricate emails.
+
+CDFI:
+- Name: ${c.name}
+- City: ${c.city}, ${c.state}
+- Type: ${c.type || 'CDFI'}
+- Focus: ${c.focus.join(', ') || 'community lending'}
+
+Return STRICT JSON only — no commentary, no markdown fences. Use this shape:
+{
+  "website": "domain.org or null",
+  "contacts": [
+    { "name": "Full Name", "title": "Executive Director", "email": "name@domain.org or null", "confidence": "high|medium|low" }
+  ]
+}
+
+Include 1–3 contacts maximum, prioritizing CEO/President, Executive Director, then CFO. If you don't know a real name, return an empty contacts array — never invent. If you don't know an email, set it to null. Confidence reflects how sure you are this person currently holds the role.`;
+
+  try {
+    const response = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'claude-sonnet-4-20250514',
+        max_tokens: 800,
+        messages: [{ role: 'user', content: prompt }]
+      })
+    });
+    const data = await response.json();
+    const text = data.content.map(i => i.text || '').join('').trim();
+    // Strip code fences if Claude returned any
+    const cleaned = text.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+    const parsed = JSON.parse(cleaned);
+
+    if (parsed.website && !c.website) c.website = parsed.website;
+    const proposed = (parsed.contacts || []).filter(p => p && p.name);
+
+    if (!proposed.length) {
+      statusEl.innerHTML = `<span style="color:var(--text-muted)">No reliable contacts found. Try editing manually.</span>`;
+      setTimeout(() => statusEl.remove(), 4000);
+      return;
+    }
+
+    // Show review UI to accept proposed contacts
+    statusEl.innerHTML = `
+      <div class="research-review">
+        <div class="research-review-title">AI suggested ${proposed.length} contact${proposed.length > 1 ? 's' : ''}:</div>
+        ${proposed.map((p, i) => `
+          <label class="research-row">
+            <input type="checkbox" data-research-idx="${i}" checked />
+            <div>
+              <div><strong>${p.name}</strong> · ${p.title || ''}</div>
+              <div style="font-size:11px;color:var(--text-muted)">
+                ${p.email ? p.email : '<em>no email — verify manually</em>'}
+                ${p.confidence ? ' · confidence: ' + p.confidence : ''}
+              </div>
+            </div>
+          </label>
+        `).join('')}
+        <div class="research-actions">
+          <button class="btn-secondary" onclick="document.getElementById('research-status').remove()">Discard</button>
+          <button class="btn-primary" onclick="acceptResearchedContacts(${c.id}, ${JSON.stringify(JSON.stringify(proposed))})">Add Selected</button>
+        </div>
+      </div>`;
+  } catch (e) {
+    statusEl.innerHTML = `<span style="color:#c0392b">Research failed: ${e.message}. Try again or add contacts manually.</span>`;
+  }
+}
+
+function acceptResearchedContacts(id, proposedJsonStr) {
+  const c = CDFIS.find(x => x.id === id);
+  if (!c) return;
+  const proposed = JSON.parse(proposedJsonStr);
+  const checked = [...document.querySelectorAll('input[data-research-idx]:checked')]
+    .map(el => proposed[parseInt(el.dataset.researchIdx)])
+    .filter(Boolean);
+  checked.forEach(p => {
+    const ac = getAvatarColor(p.name);
+    c.contacts.push({
+      name: p.name,
+      title: p.title || '',
+      email: p.email || '',
+      avatar: initials(p.name),
+      color: ac.bg,
+      textColor: ac.text
+    });
+  });
+  c.isRoster = false;
+
+  // Persist as a custom override
+  const customIdx = customCDFIs.findIndex(x => x.id === id);
+  if (customIdx !== -1) customCDFIs[customIdx] = c;
+  else customCDFIs.push(c);
+  localStorage.setItem('amerinet_custom_cdfis', JSON.stringify(customCDFIs));
+
+  document.getElementById('research-status')?.remove();
+  renderList();
+  renderDetail();
 }
 
 // ── Add / Edit CDFI Modal ──────────────────────────────────
@@ -417,7 +683,18 @@ function renderAddForm(c) {
         <input type="text" id="f-state" maxlength="2" value="${c ? c.state : ''}" placeholder="e.g. IL" style="text-transform:uppercase" />
       </div>
       <div class="form-group">
-        <label>Assets Under Management ($) *</label>
+        <label>CDFI Type</label>
+        <select id="f-type">
+          <option value="">— Select —</option>
+          <option value="Loan Fund" ${c && c.type === 'Loan Fund' ? 'selected' : ''}>Loan Fund</option>
+          <option value="Bank or Thrift" ${c && c.type === 'Bank or Thrift' ? 'selected' : ''}>Bank or Thrift</option>
+          <option value="Credit Union" ${c && c.type === 'Credit Union' ? 'selected' : ''}>Credit Union</option>
+          <option value="Bank Holding Company" ${c && c.type === 'Bank Holding Company' ? 'selected' : ''}>Bank Holding Company</option>
+          <option value="Venture Capital Fund" ${c && c.type === 'Venture Capital Fund' ? 'selected' : ''}>Venture Capital Fund</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Assets Under Management ($)</label>
         <input type="number" id="f-aum" value="${c ? c.aum : ''}" placeholder="e.g. 50000000" />
       </div>
       <div class="form-group">
@@ -510,11 +787,12 @@ function saveNewCDFI() {
   const city = document.getElementById('f-city').value.trim();
   const state = document.getElementById('f-state').value.trim().toUpperCase();
   const aum = parseFloat(document.getElementById('f-aum').value) || 0;
-  if (!name || !city || !state || !aum) { alert('Please fill in Name, City, State, and AUM.'); return; }
+  if (!name || !city || !state) { alert('Please fill in Name, City, and State.'); return; }
 
   const focus = [...document.querySelectorAll('input[name="focus"]:checked')].map(el => el.value);
   const mission = document.getElementById('f-mission').value.trim();
   const website = document.getElementById('f-website').value.trim();
+  const type = document.getElementById('f-type').value;
   const lending = document.getElementById('f-lending').checked;
   const servicing = document.getElementById('f-servicing').checked;
   const inHouse = document.getElementById('f-inhouse').checked;
@@ -524,15 +802,14 @@ function saveNewCDFI() {
     const id = parseInt(editingId);
     const idx = CDFIS.findIndex(x => x.id === id);
     if (idx !== -1) {
-      CDFIS[idx] = { ...CDFIS[idx], name, city, state, aum, focus, mission, website, lending, servicing, inHouse, contacts: newContactsList };
-      // Persist custom edits
+      CDFIS[idx] = { ...CDFIS[idx], name, city, state, aum, focus, mission, website, type, lending, servicing, inHouse, contacts: newContactsList, isRoster: false };
       const customIdx = customCDFIs.findIndex(x => x.id === id);
-      if (customIdx !== -1) { customCDFIs[customIdx] = CDFIS[idx]; }
-      else { customCDFIs.push(CDFIS[idx]); }
+      if (customIdx !== -1) customCDFIs[customIdx] = CDFIS[idx];
+      else customCDFIs.push(CDFIS[idx]);
     }
   } else {
     const newId = Math.max(...CDFIS.map(x => x.id), 0) + 1;
-    const newCDFI = { id: newId, name, city, state, aum, focus, mission, website, lending, servicing, inHouse, contacts: newContactsList };
+    const newCDFI = { id: newId, name, city, state, aum, focus, mission, website, type, lending, servicing, inHouse, contacts: newContactsList };
     CDFIS.push(newCDFI);
     customCDFIs.push(newCDFI);
     selectedId = newId;
@@ -574,9 +851,68 @@ function refreshStateFilter() {
   sel.value = current;
 }
 
-// ── Toolbar button for Add CDFI ────────────────────────────
+// ── Bulk Import ────────────────────────────────────────────
+function openBulkImport() {
+  document.getElementById('bulk-import-text').value = '';
+  document.getElementById('bulk-import-status').textContent = '';
+  document.getElementById('bulk-import-overlay').style.display = 'flex';
+}
+function closeBulkImport() {
+  document.getElementById('bulk-import-overlay').style.display = 'none';
+}
+function handleBulkOverlayClick(e) {
+  if (e.target === document.getElementById('bulk-import-overlay')) closeBulkImport();
+}
+
+function runBulkImport() {
+  const raw = document.getElementById('bulk-import-text').value.trim();
+  if (!raw) return;
+  const lines = raw.split('\n').map(l => l.trim()).filter(Boolean);
+  const existingNames = new Set(CDFIS.map(c => c.name.toLowerCase().trim()));
+  let added = 0, skipped = 0;
+  let nextId = Math.max(...CDFIS.map(x => x.id), 0) + 1;
+
+  lines.forEach(line => {
+    // Skip header
+    if (/^name\s*,/i.test(line)) return;
+    const cells = line.split(',').map(s => s.trim());
+    const [name, city, state, type, focusStr] = cells;
+    if (!name || !city || !state) { skipped++; return; }
+    if (existingNames.has(name.toLowerCase())) { skipped++; return; }
+    const focus = focusStr ? focusStr.split(/[;|]/).map(f => f.trim()).filter(Boolean) : [];
+    const newCDFI = {
+      id: nextId++,
+      name, city, state: state.toUpperCase(),
+      aum: 0,
+      focus,
+      mission: '',
+      lending: true, servicing: false, inHouse: false,
+      website: '',
+      type: type || 'Loan Fund',
+      contacts: []
+    };
+    CDFIS.push(newCDFI);
+    customCDFIs.push(newCDFI);
+    existingNames.add(name.toLowerCase());
+    added++;
+  });
+
+  localStorage.setItem('amerinet_custom_cdfis', JSON.stringify(customCDFIs));
+  document.getElementById('bulk-import-status').textContent = `Added ${added} CDFI${added !== 1 ? 's' : ''}${skipped ? ', skipped ' + skipped + ' (duplicates or invalid)' : ''}.`;
+  refreshStateFilter();
+  renderList();
+}
+
+// ── Toolbar buttons ─────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', () => {
   const toolbar = document.querySelector('.toolbar');
+
+  const importBtn = document.createElement('button');
+  importBtn.className = 'add-btn';
+  importBtn.textContent = '⤓ Import';
+  importBtn.onclick = openBulkImport;
+  toolbar.appendChild(importBtn);
+
   const addBtn = document.createElement('button');
   addBtn.className = 'add-btn';
   addBtn.textContent = '+ Add CDFI';
