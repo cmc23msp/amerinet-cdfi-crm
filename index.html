@@ -79,6 +79,23 @@
     <div class="modal-body">
       <div class="email-field"><label>To</label><input type="text" id="email-to" readonly /></div>
       <div class="email-field"><label>Subject</label><input type="text" id="email-subject" /></div>
+
+      <div class="email-field-row">
+        <div class="email-field">
+          <label>Your Name <span class="field-hint">(saved for next time)</span></label>
+          <input type="text" id="sender-name" placeholder="e.g. Charlie Crocker" onchange="saveSenderSettings()" />
+        </div>
+        <div class="email-field">
+          <label>Your Title <span class="field-hint">(optional)</span></label>
+          <input type="text" id="sender-title" placeholder="e.g. Business Development" onchange="saveSenderSettings()" />
+        </div>
+      </div>
+
+      <div class="email-field">
+        <label>Custom instructions <span class="field-hint">(optional — shapes this email's AI draft)</span></label>
+        <textarea id="email-custom-instructions" rows="2" placeholder="e.g. Mention our new CDFI Fund partnership, keep it under 100 words, make the ask a coffee chat instead of a call..."></textarea>
+      </div>
+
       <div id="email-loading" class="ai-loading" style="display:none;">
         <div class="spinner"></div>
         <span>Drafting personalized introduction with AI...</span>

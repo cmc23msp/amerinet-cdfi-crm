@@ -252,6 +252,10 @@ select:focus { border-color: var(--navy); }
 .email-field input, .email-field textarea { width: 100%; padding: 9px 12px; border: 1px solid var(--border-strong); border-radius: var(--radius); font-size: 13px; font-family: inherit; background: var(--bg-surface); color: var(--text); resize: vertical; outline: none; transition: border-color 0.15s; }
 .email-field input:focus, .email-field textarea:focus { border-color: var(--navy); }
 .email-field textarea { min-height: 240px; line-height: 1.65; }
+.email-field-row { display: flex; gap: 14px; margin-bottom: 14px; }
+.email-field-row .email-field { flex: 1; margin-bottom: 0; }
+.field-hint { text-transform: none; font-weight: 400; color: var(--text-subtle); letter-spacing: normal; }
+#email-custom-instructions { min-height: 52px; }
 
 .ai-loading { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--text-muted); padding: 10px 0; }
 .spinner { width: 16px; height: 16px; border: 2px solid var(--border-strong); border-top-color: var(--navy); border-radius: 50%; animation: spin 0.8s linear infinite; flex-shrink: 0; }
@@ -300,4 +304,5 @@ select:focus { border-color: var(--navy); }
   .header-stats { display: none; }
   .portfolio-grid { grid-template-columns: 1fr 1fr; }
   .form-grid { grid-template-columns: 1fr; }
+  .email-field-row { flex-direction: column; gap: 0; }
 }

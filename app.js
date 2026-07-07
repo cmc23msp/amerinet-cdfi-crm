@@ -9,6 +9,9 @@ let customCDFIs = JSON.parse(localStorage.getItem('amerinet_custom_cdfis') || '[
 // New status state — keyed by id: { status: 'contacted'|'responded'|'closed', contactedDate, respondedDate, closedDate, note }
 let cdfiStatus = JSON.parse(localStorage.getItem('amerinet_cdfi_status') || '{}');
 
+// Sender identity + email preferences, saved once and reused across every drafted email
+let senderSettings = JSON.parse(localStorage.getItem('amerinet_sender_settings') || '{}');
+
 // Migrate legacy contacted-only state, if present
 const legacyContacted = JSON.parse(localStorage.getItem('amerinet_contacted') || '{}');
 if (Object.keys(legacyContacted).length && !Object.keys(cdfiStatus).length) {
@@ -424,6 +427,12 @@ function clearStatus(id) {
 }
 
 // ── Email Modal ────────────────────────────────────────────
+function saveSenderSettings() {
+  senderSettings.name = document.getElementById('sender-name').value.trim();
+  senderSettings.title = document.getElementById('sender-title').value.trim();
+  localStorage.setItem('amerinet_sender_settings', JSON.stringify(senderSettings));
+}
+
 async function openEmailModal(cdfiId, contactIdx) {
   const c = CDFIS.find(x => x.id === cdfiId);
   const contact = c.contacts[contactIdx];
@@ -433,6 +442,9 @@ async function openEmailModal(cdfiId, contactIdx) {
   document.getElementById('modal-title').textContent = `Draft Email — ${contact.name}`;
   document.getElementById('email-to').value = contact.email ? `${contact.name} <${contact.email}>` : contact.name;
   document.getElementById('email-subject').value = `Quick intro — AmeriNat & ${c.name}`;
+  document.getElementById('sender-name').value = senderSettings.name || '';
+  document.getElementById('sender-title').value = senderSettings.title || '';
+  document.getElementById('email-custom-instructions').value = '';
   document.getElementById('email-body').value = '';
   document.getElementById('email-loading').style.display = 'flex';
   document.getElementById('modal-overlay').style.display = 'flex';
@@ -441,7 +453,15 @@ async function openEmailModal(cdfiId, contactIdx) {
 }
 
 async function generateEmailBody(c, contact, firstName) {
-  const prompt = `You are Charlie at AmeriNat — a national specialty loan servicer that supports CDFIs and community lenders with loan servicing, technology, and back-office operations. AmeriNat's tagline is "Excellence in Loan Servicing." You are writing a warm, personable, human-sounding intro email to a CDFI leader. This is a real first-touch email, not a generic blast.
+  // Pulled live from the modal so edits (sender identity, per-email instructions)
+  // are picked up on both the initial draft and every "Regenerate".
+  saveSenderSettings();
+  const senderName = document.getElementById('sender-name').value.trim();
+  const senderTitle = document.getElementById('sender-title').value.trim();
+  const customInstructions = document.getElementById('email-custom-instructions').value.trim();
+  const signOff = senderName ? (senderTitle ? `${senderName}\n${senderTitle}` : senderName) : '[Your Name]';
+
+  const prompt = `You are a business development professional at AmeriNat — a national specialty loan servicer that supports CDFIs and community lenders with loan servicing, technology, and back-office operations. AmeriNat's tagline is "Excellence in Loan Servicing." You are writing a warm, personable, human-sounding intro email to a CDFI leader. This is a real first-touch email, not a generic blast.
 
 Recipient:
 - ${contact.name}, ${contact.title} at ${c.name}
@@ -464,7 +484,7 @@ Write the email body ONLY (no subject line). Required style and structure:
 4. One specific, low-friction ask: a 20-minute call in the next couple of weeks. Phrase it casually, not corporate.
 5. Sign off with exactly:
 Looking forward to connecting! Best,
-[Your Name]
+${signOff}
 AmeriNat | Excellence in Loan Servicing
 
 Voice rules — these matter:
@@ -472,7 +492,10 @@ Voice rules — these matter:
 - Contractions are fine (we're, you're, I'd).
 - No "I hope this email finds you well." No "circle back." No corporate filler.
 - Keep it under 160 words. Short paragraphs. No bullet points. No markdown.
-- Do NOT mention the recipient's title or last name in the greeting — just "Hi, ${firstName}!"`;
+- Do NOT mention the recipient's title or last name in the greeting — just "Hi, ${firstName}!"${customInstructions ? `
+
+Additional instructions from the sender for this specific email — follow these as well, and let them take priority over the general voice rules above if they conflict (but keep the required greeting and sign-off format exactly as specified):
+${customInstructions}` : ''}`;
 
   try {
     const response = await fetch('https://api.anthropic.com/v1/messages', {
@@ -488,23 +511,23 @@ Voice rules — these matter:
     const text = data.content.map(i => i.text || '').join('');
     document.getElementById('email-body').value = text;
   } catch (e) {
-    document.getElementById('email-body').value = generateFallbackEmail(c, contact, firstName);
+    document.getElementById('email-body').value = generateFallbackEmail(c, contact, firstName, signOff);
   }
   document.getElementById('email-loading').style.display = 'none';
 }
 
-function generateFallbackEmail(c, contact, firstName) {
+function generateFallbackEmail(c, contact, firstName, signOff) {
   const focusBits = c.focus.slice(0, 2).join(' and ') || 'community lending';
   return `Hi, ${firstName}!
 
 I've been reading about ${c.name}'s work in ${focusBits} across ${c.city} — really meaningful stuff, especially given how much capital you're moving into communities that traditional banks overlook.
 
-I'm Charlie with AmeriNat. We're a specialty loan servicer that helps CDFIs scale their mission without growing the back office — handling servicing, portfolio tech, and the operational pieces so your team can stay focused on borrowers and impact. Given ${c.name}'s size and focus, I think there could be a useful conversation here.
+I'm with AmeriNat. We're a specialty loan servicer that helps CDFIs scale their mission without growing the back office — handling servicing, portfolio tech, and the operational pieces so your team can stay focused on borrowers and impact. Given ${c.name}'s size and focus, I think there could be a useful conversation here.
 
 Would you have 20 minutes in the next couple of weeks for a quick call? Happy to work around your schedule.
 
 Looking forward to connecting! Best,
-[Your Name]
+${signOff}
 AmeriNat | Excellence in Loan Servicing`;
 }
 
